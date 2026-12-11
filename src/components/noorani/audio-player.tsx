@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Pause, Play, Volume2 } from "lucide-react";
+import { Loader2, Pause, Play, Volume2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -22,67 +22,105 @@ export function AudioPlayer({
 }: AudioPlayerProps) {
   const audioRef = React.useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = React.useState(false);
+  const [isLoading, setIsLoading] = React.useState(false);
   const [rate, setRate] = React.useState<0.75 | 1>(1);
   const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
 
+  const stopPlayback = React.useCallback(() => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsPlaying(false);
+    setIsLoading(false);
+  }, []);
+
   React.useEffect(() => {
     return () => {
-      audioRef.current?.pause();
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
+      stopPlayback();
     };
-  }, []);
+  }, [stopPlayback, audioUrl, arabicText]);
+
+  const speakWithBrowserFallback = (text: string): boolean => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+      return false;
+    }
+    const voices = window.speechSynthesis.getVoices();
+    const arabicVoice = voices.find((v) => v.lang.toLowerCase().startsWith("ar"));
+    if (!arabicVoice) {
+      return false;
+    }
+
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = arabicVoice.lang;
+    utterance.voice = arabicVoice;
+    utterance.rate = rate === 0.75 ? 0.65 : 0.85;
+    utterance.onend = () => setIsPlaying(false);
+    utterance.onerror = () => {
+      setIsPlaying(false);
+      setStatusMessage("Arabic voice playback unavailable in this browser.");
+    };
+    setIsPlaying(true);
+    window.speechSynthesis.speak(utterance);
+    return true;
+  };
+
+  const playUrl = async (src: string, fallbackArabic?: string) => {
+    setIsLoading(true);
+    try {
+      if (audioRef.current) {
+        audioRef.current.pause();
+      }
+      const audio = new Audio(src);
+      audio.playbackRate = rate;
+      audioRef.current = audio;
+
+      audio.onended = () => {
+        setIsPlaying(false);
+        setIsLoading(false);
+      };
+      audio.onerror = () => {
+        setIsLoading(false);
+        setIsPlaying(false);
+        if (fallbackArabic && speakWithBrowserFallback(fallbackArabic)) {
+          return;
+        }
+        setStatusMessage("Unable to play Arabic audio. Check connection or upload teacher audio.");
+      };
+
+      await audio.play();
+      setIsLoading(false);
+      setIsPlaying(true);
+    } catch {
+      setIsLoading(false);
+      setIsPlaying(false);
+      if (fallbackArabic && speakWithBrowserFallback(fallbackArabic)) {
+        return;
+      }
+      setStatusMessage("Click again to allow audio playback.");
+    }
+  };
 
   const handlePlay = async () => {
     setStatusMessage(null);
 
-    if (isPlaying) {
-      audioRef.current?.pause();
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
-      setIsPlaying(false);
+    if (isPlaying || isLoading) {
+      stopPlayback();
       return;
     }
 
     if (audioUrl) {
-      try {
-        if (!audioRef.current) {
-          audioRef.current = new Audio(audioUrl);
-          audioRef.current.onended = () => setIsPlaying(false);
-          audioRef.current.onerror = () => {
-            setIsPlaying(false);
-            setStatusMessage("Unable to play uploaded audio file.");
-          };
-        }
-        audioRef.current.playbackRate = rate;
-        setIsPlaying(true);
-        await audioRef.current.play();
-        return;
-      } catch {
-        setIsPlaying(false);
-      }
+      await playUrl(audioUrl, arabicText);
+      return;
     }
 
-    // Fallback to device Arabic speech synthesis when teacher audio file is not yet uploaded
-    if (arabicText && typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(arabicText);
-      utterance.lang = "ar-SA";
-      utterance.rate = rate === 0.75 ? 0.65 : 0.85;
-      const voices = window.speechSynthesis.getVoices();
-      const arabicVoice = voices.find((v) => v.lang.toLowerCase().startsWith("ar"));
-      if (arabicVoice) {
-        utterance.voice = arabicVoice;
-      }
-      utterance.onend = () => setIsPlaying(false);
-      utterance.onerror = () => {
-        setIsPlaying(false);
-        setStatusMessage("Arabic voice playback unavailable in this browser.");
-      };
-      setIsPlaying(true);
-      window.speechSynthesis.speak(utterance);
+    if (arabicText) {
+      const ttsUrl = `/api/tts?text=${encodeURIComponent(arabicText)}&slow=${rate === 0.75 ? "1" : "0"}`;
+      await playUrl(ttsUrl, arabicText);
       return;
     }
 
@@ -91,26 +129,41 @@ export function AudioPlayer({
 
   if (compact) {
     return (
-      <Button
-        type="button"
-        variant="secondary"
-        size="sm"
-        onClick={handlePlay}
-        className={className}
-      >
-        {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5 text-[#0f5132]" />}
-        {isPlaying ? "Stop" : label}
-      </Button>
+      <div className={cn("inline-flex items-center gap-1.5", className)}>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={handlePlay}
+        >
+          {isLoading ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0f5132]" />
+          ) : isPlaying ? (
+            <Pause className="h-3.5 w-3.5 text-[#0f5132]" />
+          ) : (
+            <Volume2 className="h-3.5 w-3.5 text-[#0f5132]" />
+          )}
+          {isLoading ? "Loading..." : isPlaying ? "Stop" : label}
+        </Button>
+        {statusMessage && (
+          <span className="text-[11px] text-amber-700">{statusMessage}</span>
+        )}
+      </div>
     );
   }
 
   return (
     <div className={cn("inline-flex flex-wrap items-center gap-2", className)}>
       <Button type="button" variant="secondary" onClick={handlePlay}>
-        {isPlaying ? (
+        {isLoading ? (
+          <>
+            <Loader2 className="h-4 w-4 animate-spin text-[#0f5132]" />
+            Loading Audio...
+          </>
+        ) : isPlaying ? (
           <>
             <Pause className="h-4 w-4 text-[#0f5132]" />
-            Pause Audio
+            Stop Audio
           </>
         ) : (
           <>
@@ -129,7 +182,7 @@ export function AudioPlayer({
       </button>
       {!audioUrl && (
         <span className="text-[11px] text-[#526358]">
-          Preview synthesis (upload teacher audio in Admin)
+          Arabic AI voice (or upload teacher audio in Admin)
         </span>
       )}
       {statusMessage && (
